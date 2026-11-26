@@ -1,10 +1,12 @@
 // Quadro: Vassily Kandinsky, "Color Study: Squares with Concentric Circles", 1913
-// Fonte: https://it.wikipedia.org/wiki/File:Vassily_Kandinsky,_1913_-_Color_Study,_Squares_with_Concentric_Circles.jpg
+// Fonte: https://www.wassilykandinsky.net/work-370.php#google_vignette
 // Regola cromatica: le combinazioni di colori cambiano al passaggio del cursore, ogni forma è a sé
 //   base in bianco e nero, alternata a scacchiera fra i quadrati e fra gli anelli;
 //   solo la forma su cui passa il cursore prende un colore saturo della palette,
 //   scelto in modo indipendente dalle altre forme;
-//   al passaggio il contorno dell'anello si deforma nel punto di ingresso e resta così
+//   al passaggio del cursore il contorno si deforma nel punto attraversato
+//   e resta così finché il cursore non torna sopra quella forma;
+//   un clic riporta tutto in bianco e nero e si ricomincia
 
 // griglia: 4 colonne per 3 righe, quadrati di 200 px
 let colonne = 4;
@@ -37,6 +39,9 @@ let configurazioni = [
   [[0, 0, 0], [0, 0, 100], [0, 0, 0], [0, 0, 100], [0, 0, 0]]
 ];
 
+// copia dei colori di partenza, usata dal clic per ricominciare
+let configurazioneIniziale = [];
+
 // toni ammessi per la forma su cui passa il cursore: primari e pochi secondari
 let toniAmmessi = [0, 25, 50, 130, 210, 280];
 
@@ -54,12 +59,13 @@ let cursoreMosso = false;
 
 // deformazione del contorno dei cerchi
 let numeroVertici = 24;             // quanti punti formano il contorno
-let massimoVerticiDeformati = 12;   // metà resta invariata: non diventa un altro cerchio
-let ampiezzaDeformazione = 0.4;     // spostamento di un passaggio, come frazione del raggio
+let ampiezzaDeformazione = 0.4;     // spostamento massimo, come frazione del raggio
 let margineDeformazione = 4;        // spazio lasciato prima del cerchio successivo
 let oltrepassamento = 2;            // quanto il cerchio esterno supera il bordo del quadrato
 let larghezzaDeformazione = Math.PI / 3; // area interessata attorno al punto di passaggio
 let velocitaDeformazione = 0.2;     // quanto in fretta il contorno raggiunge la nuova forma
+let ritiroDeformazione = 0.8;       // quanto si ritirano i vecchi spostamenti a ogni passaggio
+let tensioneCurva = 1 / 6;          // quanto le tangenti seguono i vertici vicini: 1/6 dà una curva uniforme
 
 // per ogni forma: spostamento attuale e obiettivo dei vertici del contorno
 let deformazioni = [];
@@ -72,6 +78,7 @@ function setup() {
 
   // ogni forma ha il suo contorno, inizialmente perfettamente rotondo
   for (let i = 0; i < configurazioni.length; i++) {
+    configurazioneIniziale[i] = configurazioni[i].slice();
     deformazioni[i] = [];
     obiettivi[i] = [];
     for (let j = 0; j < configurazioni[i].length; j++) {
@@ -89,13 +96,12 @@ function draw() {
     let y = floor(i / colonne) * lato + lato / 2;
     let colori = configurazioni[i];
 
-    stroke(0, 0, 10);
-    strokeWeight(3);
+    // nessun contorno: i quadrati si toccano senza righe fra loro
+    noStroke();
     let sfondo = colori[0];
     fill(sfondo[0], sfondo[1], sfondo[2]);
     rect(x, y, lato, lato);
 
-    noStroke();
     for (let j = 0; j < diametri.length; j++) {
       let colore = colori[j + 1];
       fill(colore[0], colore[1], colore[2]);
@@ -103,7 +109,7 @@ function draw() {
     }
   }
 
-  // il cursore che entra in una forma nuova le assegna un colore, una volta sola
+  // il cursore che entra in una forma nuova le dà un colore e la deforma, una volta sola
   if (cursoreMosso) {
     let forma = formaSottoIlCursore();
     let id = idForma(forma);
@@ -120,11 +126,9 @@ function draw() {
         let luminosita = random(luminositaMinima, luminositaMassima);
         configurazioni[quadrato][anello] = [tono, saturazione, luminosita];
 
-        // il quadrato non ha un contorno: si deformano tutti gli anelli, compreso il quarto
+        // si deforma solo l'anello attraversato, non tutti insieme
         if (anello > 0) {
-          for (let j = 1; j <= diametri.length; j++) {
-            deformaContorno(quadrato, j);
-          }
+          deformaContorno(quadrato, anello);
         }
       }
     }
@@ -133,6 +137,19 @@ function draw() {
 
 function mouseMoved() {
   cursoreMosso = true;
+}
+
+// il clic riporta tutto in bianco e nero e fa ripartire le deformazioni
+function mousePressed() {
+  for (let i = 0; i < configurazioni.length; i++) {
+    configurazioni[i] = configurazioneIniziale[i].slice();
+    for (let j = 0; j < configurazioni[i].length; j++) {
+      deformazioni[i][j] = nuoviOffset();
+      obiettivi[i][j] = nuoviOffset();
+    }
+  }
+  ultimaForma = -1;
+  cursoreMosso = false;
 }
 
 // contorno rotondo: tutti gli spostamenti partono da zero
@@ -144,19 +161,48 @@ function nuoviOffset() {
   return offset;
 }
 
-// il contorno è un poligono: ogni vertice si avvicina al proprio obiettivo
+// ogni vertice si avvicina al proprio obiettivo; il contorno passa per i vertici,
+// ma fra loro usa archi di Bézier, così non si vedono gli spigoli del poligono
 function disegnaCerchio(cx, cy, diametro, attuali, obiettivo) {
-  beginShape();
+  let punti = [];
+
   for (let k = 0; k < numeroVertici; k++) {
     attuali[k] = lerp(attuali[k], obiettivo[k], velocitaDeformazione);
     let angolo = k * TWO_PI / numeroVertici;
     let raggio = diametro / 2 + attuali[k];
-    vertex(cx + cos(angolo) * raggio, cy + sin(angolo) * raggio);
+    punti.push([cx + cos(angolo) * raggio, cy + sin(angolo) * raggio]);
   }
-  endShape(CLOSE);
+
+  beginShape();
+  vertex(punti[0][0], punti[0][1]);
+
+  // i punti di controllo stanno sulla tangente, calcolata con i vertici vicini
+  for (let k = 0; k < numeroVertici; k++) {
+    let prima = punti[(k - 1 + numeroVertici) % numeroVertici];
+    let corrente = punti[k];
+    let dopo = punti[(k + 1) % numeroVertici];
+    let dopoAncora = punti[(k + 2) % numeroVertici];
+
+    let controllo1 = [
+      corrente[0] + (dopo[0] - prima[0]) * tensioneCurva,
+      corrente[1] + (dopo[1] - prima[1]) * tensioneCurva
+    ];
+    let controllo2 = [
+      dopo[0] - (dopoAncora[0] - corrente[0]) * tensioneCurva,
+      dopo[1] - (dopoAncora[1] - corrente[1]) * tensioneCurva
+    ];
+
+    // in p5.js 2 ogni bezierVertex() aggiunge un solo punto:
+    // tre chiamate servono per un arco di Bézier cubico
+    bezierVertex(controllo1[0], controllo1[1]);
+    bezierVertex(controllo2[0], controllo2[1]);
+    bezierVertex(dopo[0], dopo[1]);
+  }
+  // l'ultimo arco arriva già al primo punto, quindi la curva è chiusa
+  endShape();
 }
 
-// il passaggio del cursore sposta verso l'esterno i vertici vicini al punto di ingresso
+// il rigonfiamento nasce nel punto attraversato e si somma ai precedenti
 function deformaContorno(quadrato, anello) {
   let cx = (quadrato % colonne) * lato + lato / 2 + scarti[quadrato][0];
   let cy = floor(quadrato / colonne) * lato + lato / 2 + scarti[quadrato][1];
@@ -178,26 +224,21 @@ function deformaContorno(quadrato, anello) {
     limite = spazio + oltrepassamento;
   }
 
-  // una parte del contorno resta sempre rotonda, qualunque sia il numero di passaggi
-  let deformati = 0;
+  // a ogni passaggio i vecchi spostamenti si ritirano e il nuovo rigonfiamento si aggiunge:
+  // così la deformazione continua, ma resta ferma fra un passaggio e l'altro
   for (let k = 0; k < numeroVertici; k++) {
-    if (obiettivo[k] > 0) {
-      deformati++;
-    }
-  }
+    obiettivo[k] *= ritiroDeformazione;
 
-  for (let k = 0; k < numeroVertici; k++) {
     let angoloVertice = k * TWO_PI / numeroVertici;
     let distanzaAngolare = abs(angoloVertice - angoloCursore);
     distanzaAngolare = min(distanzaAngolare, TWO_PI - distanzaAngolare);
 
-    if (distanzaAngolare < larghezzaDeformazione && (obiettivo[k] > 0 || deformati < massimoVerticiDeformati)) {
-      let forza = 1 - distanzaAngolare / larghezzaDeformazione;
-      let spostamento = raggio * ampiezzaDeformazione * forza;
-      if (obiettivo[k] === 0) {
-        deformati++;
-      }
-      obiettivo[k] = min(obiettivo[k] + spostamento, limite);
+    if (distanzaAngolare < larghezzaDeformazione) {
+      // il coseno arrotonda il rigonfiamento: niente picco né salto ai bordi
+      let forza = (cos(PI * distanzaAngolare / larghezzaDeformazione) + 1) / 2;
+      let somma = obiettivo[k] + raggio * ampiezzaDeformazione * forza;
+      // la saturazione morbida evita il tratto piatto dei vertici che toccano il limite
+      obiettivo[k] = limite > 0 ? limite * (1 - exp(-somma / limite)) : 0;
     }
   }
 }
